@@ -54,6 +54,7 @@ enum class AppState {
     MENU,
     QUIZ,
     FEEDBACK,
+    PRACTICE,
     RESULT,
     SEARCH,
     WORD_DETAIL,
@@ -92,6 +93,11 @@ bool lastWasSkipped = false;
 String lastSubmitted = "";
 uint8_t lastSrsStageBefore = 0;
 uint8_t lastSrsStageAfter  = 0;
+
+// 書き取り練習状態（WRONG 画面から 1..9 で起動）
+int practiceTarget = 0;
+int practiceDone   = 0;
+String practiceInput = "";
 
 // インクリメンタルサーチ状態（5. 単語検索・苦手登録）
 String searchQuery = "";
@@ -1038,7 +1044,91 @@ void renderFeedback() {
         drawWrappedEnglish(buildFilledExample(item), 8, 92, SCREEN_W - 16, 14, COL_EX_EN);
     }
 
-    drawFooter("Ent:次へ  Fn+s:★登録  ESC:終了");
+    drawFooter("1-9:練習  Ent:次へ  ESC:終了");
+    drawToastIfActive();
+    canvas.pushSprite(0, 0);
+}
+
+void renderPractice() {
+    size_t wIdx = quizOrder[quizPos];
+    const VocabItem& item = VOCAB_LIST[wIdx];
+    bool isLastRound = (practiceDone == practiceTarget - 1);
+
+    canvas.fillScreen(COL_BG);
+    drawHeader("書き取り練習 " + String(practiceDone) + " / " + String(practiceTarget));
+
+    // 1. 進捗ゲージ（回数分のセグメント表示）
+    int gx = 8, gy = 22, gw = SCREEN_W - 16, gh = 11;
+    canvas.fillRoundRect(gx, gy, gw, gh, 3, COL_BAR_BG);
+    canvas.drawRoundRect(gx, gy, gw, gh, 3, COL_GOLD_DIM);
+    if (practiceTarget > 0) {
+        int innerW = gw - 4;
+        int gap = 2;
+        int segW = (innerW - gap * (practiceTarget - 1)) / practiceTarget;
+        for (int i = 0; i < practiceTarget; ++i) {
+            int sx = gx + 2 + i * (segW + gap);
+            uint16_t col = (i < practiceDone) ? COL_CORRECT : COL_HEADER;
+            canvas.fillRoundRect(sx, gy + 2, segW, gh - 4, 2, col);
+        }
+    }
+
+    // 2. 見本（ラスト1回は英単語を隠して最終テスト）
+    if (isLastRound) {
+        canvas.setFont(&fonts::efontJA_14);
+        canvas.setTextColor(COL_ACCENT);
+        canvas.drawCenterString("最終回：見本なしで入力！", SCREEN_W / 2, 43);
+    } else {
+        bool longWord = (strlen(item.word) > 12);
+        canvas.setFont(longWord ? &fonts::Font2 : &fonts::Font4);
+        canvas.setTextColor(COL_CORRECT);
+        canvas.drawCenterString(item.word, SCREEN_W / 2, longWord ? 41 : 38);
+    }
+
+    canvas.setFont(&fonts::efontJA_12);
+    canvas.setTextColor(COL_MEANING);
+    canvas.drawCenterString(item.meaning, SCREEN_W / 2, 68);
+
+    // 3. 入力エリア（通常回はタイプミスを赤表示、ラスト1回は自力テスト）
+    int boxX = 8, boxY = 86, boxW = SCREEN_W - 16, boxH = 27;
+    canvas.fillRoundRect(boxX, boxY, boxW, boxH, 4, COL_INPUT_BG);
+    canvas.drawRoundRect(boxX, boxY, boxW, boxH, 4, isLastRound ? COL_ACCENT : COL_INPUT_BD);
+
+    size_t targetLen = strlen(item.word);
+    size_t displayLen = std::max(targetLen, (size_t)practiceInput.length());
+
+    bool compact = (displayLen > 12);
+    canvas.setFont(compact ? &fonts::Font2 : &fonts::Font4);
+    int slotW = compact ? 13 : 16;
+    if ((int)displayLen * slotW > boxW - 12) {
+        slotW = (boxW - 12) / (int)displayLen;
+    }
+    int totalW = (int)displayLen * slotW;
+    int startX = boxX + (boxW - totalW) / 2;
+    int charY = compact ? (boxY + 5) : (boxY + 2);
+
+    for (size_t i = 0; i < displayLen; ++i) {
+        int cx = startX + (int)i * slotW + slotW / 2;
+        if (i < (size_t)practiceInput.length()) {
+            char buf[2] = {practiceInput[i], '\0'};
+            bool okChar = isLastRound || ((i < targetLen) &&
+                          (tolower(static_cast<unsigned char>(practiceInput[i])) ==
+                           tolower(static_cast<unsigned char>(item.word[i]))));
+            canvas.setTextColor(okChar ? COL_INPUT_TXT : COL_WRONG);
+            canvas.drawCenterString(buf, cx, charY);
+        } else {
+            int ux = startX + (int)i * slotW + 2;
+            canvas.drawFastHLine(ux, boxY + boxH - 6, slotW - 4, COL_UNDERSCORE);
+            canvas.drawFastHLine(ux, boxY + boxH - 5, slotW - 4, COL_UNDERSCORE);
+        }
+    }
+
+    if ((size_t)practiceInput.length() < displayLen) {
+        int curX = startX + (int)practiceInput.length() * slotW + 2;
+        canvas.drawFastHLine(curX, boxY + boxH - 6, slotW - 4, COL_ACCENT);
+        canvas.drawFastHLine(curX, boxY + boxH - 5, slotW - 4, COL_ACCENT);
+    }
+
+    drawFooter("スペル入力 + Ent   ESC:戻る");
     drawToastIfActive();
     canvas.pushSprite(0, 0);
 }
@@ -1117,6 +1207,7 @@ void renderCurrentState() {
         case AppState::MENU:        renderMenu(); break;
         case AppState::QUIZ:        renderQuiz(); break;
         case AppState::FEEDBACK:    renderFeedback(); break;
+        case AppState::PRACTICE:    renderPractice(); break;
         case AppState::RESULT:      renderResult(); break;
         case AppState::SEARCH:      renderSearch(); break;
         case AppState::WORD_DETAIL: renderWordDetail(); break;
@@ -1316,9 +1407,9 @@ std::vector<UnifiedInput> translateCardputerKeys(const Keyboard_Class::KeysState
         UnifiedInput ev;
         if (c == '`' || c == '~') {
             ev.esc = true;
-        } else if (appState != AppState::QUIZ && c == ';') {
+        } else if (appState != AppState::QUIZ && appState != AppState::PRACTICE && c == ';') {
             ev.up = true;
-        } else if (appState != AppState::QUIZ && c == '.') {
+        } else if (appState != AppState::QUIZ && appState != AppState::PRACTICE && c == '.') {
             ev.down = true;
         } else if (appState == AppState::MENU && c == ',') {
             ev.left = true;
@@ -1413,6 +1504,12 @@ void handleUnifiedInput(const UnifiedInput& ev) {
         }
     }
     if (ev.esc) {
+        if (appState == AppState::PRACTICE) {
+            appState = AppState::FEEDBACK;
+            soundFx.playBack();
+            renderCurrentState();
+            return;
+        }
         if (appState == AppState::WORD_DETAIL) {
             appState = AppState::SEARCH;
             if (searchQuery.length() == 0) {
@@ -1702,9 +1799,68 @@ void handleUnifiedInput(const UnifiedInput& ev) {
     }
 
     if (appState == AppState::FEEDBACK) {
+        if (ev.ch >= '1' && ev.ch <= '9') {
+            practiceTarget = ev.ch - '0';
+            practiceDone   = 0;
+            practiceInput  = "";
+            appState = AppState::PRACTICE;
+            soundFx.playKeyClick();
+            renderCurrentState();
+            return;
+        }
         if (ev.enter || ev.ch == ' ') {
             soundFx.playKeyClick();
             nextQuestionOrResult();
+        }
+        return;
+    }
+
+    if (appState == AppState::PRACTICE) {
+        if (ev.del) {
+            if (practiceInput.length() > 0) {
+                practiceInput.remove(practiceInput.length() - 1);
+                soundFx.playBackspace();
+                renderCurrentState();
+            }
+            return;
+        }
+        if (ev.enter) {
+            if (practiceInput.length() == 0) return;
+            const VocabItem& item = VOCAB_LIST[quizOrder[quizPos]];
+            bool isLastRound = (practiceDone == practiceTarget - 1);
+            if (toLowerTrimmed(practiceInput) == toLowerTrimmed(String(item.word))) {
+                practiceDone++;
+                practiceInput = "";
+                if (practiceDone >= practiceTarget) {
+                    renderCurrentState(); // 満タンゲージを一瞬見せる
+                    soundFx.playComplete();
+                    delay(180);
+                    showToast("練習完了 (" + String(practiceTarget) + " 回)！");
+                    appState = AppState::FEEDBACK;
+                    renderCurrentState();
+                } else {
+                    soundFx.playCorrect();
+                    renderCurrentState();
+                }
+            } else {
+                soundFx.playWrong();
+                if (isLastRound) {
+                    showToast("正解: " + String(item.word), 1800);
+                } else {
+                    showToast("スペルを確認してください");
+                }
+                practiceInput = "";
+                renderCurrentState();
+            }
+            return;
+        }
+        if ((ev.ch >= 'a' && ev.ch <= 'z') || (ev.ch >= 'A' && ev.ch <= 'Z') ||
+            ev.ch == '-' || ev.ch == '\'' || ev.ch == ' ') {
+            if (practiceInput.length() < 24) {
+                practiceInput += ev.ch;
+                soundFx.playKeyClick();
+                renderCurrentState();
+            }
         }
         return;
     }
@@ -1751,7 +1907,13 @@ void loop() {
     M5Cardputer.update();
 
     if (M5Cardputer.BtnA.wasPressed()) {
-        returnToMenu();
+        if (appState == AppState::PRACTICE) {
+            appState = AppState::FEEDBACK;
+            soundFx.playBack();
+            renderCurrentState();
+        } else {
+            returnToMenu();
+        }
     }
 
     // 本体キーボード入力
