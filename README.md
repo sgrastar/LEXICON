@@ -25,25 +25,29 @@ M5Stack Cardputer 単体で動作する、スペル入力型の英語単語帳�
   3. **苦手復習**: 間違えた・パスした単語を復習
   4. **苦手克服（忘却曲線 SRS）**: 登録した単語（最大 128 語）をステージ `Lv.0 → Lv.6` で反復練習
   5. **単語検索・苦手登録**: インクリメンタルサーチ → 詳細表示 → `Fn + s` で苦手登録／解除
+  8. **設定（Bluetooth キーボード）**: BLE HID キーボードのスキャン・ペアリング・再接続（十字キーやショートカット対応）
   9. **ライセンス・出典**: 本体画面内で出典・ライセンス表記を閲覧可能
 * **快適な操作性**:
+  * **Bluetooth キーボード（BLE / HOGP）対応**: REALFORCE R3 等の BLE 4.0/5.0 対応キーボードで高速タイピング＆十字キー操作が可能
   * 5% 刻み音量調整（0%〜100%・本体保存）＋ ワンタッチミュート
   * 1問ごとに学習進捗を本体 NVS へ自動保存（途中終了しても反映）
   * 電池アイコン付きバッテリー残量表示
 
 ## 操作方法
-| 画面 | キー | 動作 |
-| :--- | :--- | :--- |
-| **起動画面** | 任意のキー / `BtnA` | メインメニューへ進む |
-| **メニュー** | `;` / `.`（↑ ↓） | 項目移動（レベル行〜1〜5・9） |
-| **メニュー** | `,` / `/`（← →） | レベル行では CEFR 切替、1〜4 では問題数切替（`5〜50 問`） |
-| **メニュー** | `Enter` / `1`〜`5`, `9` | 選択したモードを起動 |
-| **クイズ中** | `a-z`, `Del`, `Enter` | スペル入力・削除・回答確定 |
-| **クイズ中** | `Tab` | ヒント（先頭から1文字ずつ開示） |
-| **クイズ中** | `Fn + Del` | パス（苦手リストへ登録） |
-| **クイズ / 詳細 / 検索** | `Fn + s` | 苦手克服（忘却曲線）リストへ登録／解除 |
-| **いつでも** | 左上 `ESC`（`` ` ``） / `BtnA` | 前の画面 / メニューへ戻る |
-| **いつでも** | `Fn + =` / `Fn + -` / `Fn + m` | 音量 +5% / -5% / ミュート切替 |
+| 画面 | Cardputer 本体キー | Bluetooth キーボード（BLE HID） | 動作 |
+| :--- | :--- | :--- | :--- |
+| **起動画面** | 任意のキー / `BtnA` | 任意のキー | メインメニューへ進む |
+| **メニュー** | `;` / `.`（↑ ↓） | 十字キー `↑` / `↓` | 項目移動（レベル行〜1〜5・8・9） |
+| **メニュー** | `,` / `/`（← →） | 十字キー `←` / `→` | レベル切替 / 問題数切替（`5〜50 問`） |
+| **メニュー** | `Enter` / `1`〜`5`, `8`, `9` | `Enter` / `1`〜`5`, `8`, `9` | 選択したモードを起動 |
+| **クイズ中** | `a-z`, `Del`, `Enter` | `a-z`, `Backspace`, `Enter` | スペル入力・削除・回答確定 |
+| **クイズ中** | `Tab` | `Tab` | ヒント（先頭から1文字ずつ開示） |
+| **クイズ中** | `Fn + Del` | `Delete` / `Ctrl + Backspace` | パス（苦手リストへ登録） |
+| **クイズ / 詳細 / 検索** | `Fn + s` | `Ctrl + s` / `F2` | 苦手克服（忘却曲線）リストへ登録／解除 |
+| **いつでも** | 左上 `ESC`（`` ` ``） / `BtnA` | `ESC` | 前の画面 / メニューへ戻る |
+| **いつでも** | `Fn + =` / `Fn + -` / `Fn + m` | `Ctrl + =` / `-` / `m`（または `F12` / `F11` / `F10`） | 音量 +5% / -5% / ミュート切替 |
+
+> **Bluetooth キーボードに関する注意**: ESP32-S3 のハードウェア仕様上、**BLE（Bluetooth Low Energy / HOGP）対応キーボード**（Bluetooth 4.0 / 5.0 以降）のみ接続できます（Bluetooth Classic 専用機は非対応）。REALFORCE R3（R3HD21）で動作確認済みです。
 
 ## ビルド・書き込み（PlatformIO）
 ```bash
@@ -55,9 +59,9 @@ pio run -t upload
 ## ライセンス・出典（Licenses & Credits）
 本プロジェクトはコードと語彙データで別々のライセンスを適用しています。詳細は [LICENSE](LICENSE) をご覧ください。
 
-* **アプリケーションコード** (`src/main.cpp`, `src/sound_fx.h`, `src/srs_store.h`): **MIT License**
+* **アプリケーションコード** (`src/main.cpp`, `src/bt_keyboard.h`, `src/sound_fx.h`, `src/srs_store.h`): **MIT License**
 * **語彙データ** (`src/vocab_data.h`): **CC BY-SA 4.0**（Creative Commons Attribution-ShareAlike 4.0 International）
   * **A1〜B2 語彙リスト**: *The CEFR-J Wordlist Version 1.5*. Compiled by Yukio Tono, Tokyo University of Foreign Studies (Tono Laboratory at TUFS). http://www.cefr-j.org/
   * **C1〜C2 語彙リスト**: *Octanove Vocabulary Profile C1/C2 Version 1.0*. Created by Octanove Labs, licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Retrieved via [openlanguageprofiles/olp-en-cefrj](https://github.com/openlanguageprofiles/olp-en-cefrj).
   * **資格対照目安**: 文部科学省「各資格・検定試験と CEFR との対照表（平成30年3月）」
-* **使用ライブラリ**: `M5Cardputer`, `M5Unified`, `M5GFX` (MIT License, Copyright M5Stack)
+* **使用ライブラリ**: `M5Cardputer`, `M5Unified`, `M5GFX` (MIT License, Copyright M5Stack), `NimBLE-Arduino` (Apache-2.0)

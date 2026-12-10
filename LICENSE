@@ -1,6 +1,6 @@
 ================================================================================
 1. Application Source Code License (MIT License)
-   Applies to: src/main.cpp, src/sound_fx.h, src/srs_store.h, platformio.ini
+   Applies to: src/main.cpp, src/bt_keyboard.h, src/sound_fx.h, src/srs_store.h, platformio.ini
 ================================================================================
 
 MIT License
@@ -50,4 +50,5 @@ Attributions:
 
 - Third-party libraries:
   M5Cardputer, M5Unified, M5GFX — MIT License (Copyright M5Stack)
+  NimBLE-Arduino — Apache-2.0 License
   efont Japanese bitmap font — Modified BSD License

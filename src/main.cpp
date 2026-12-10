@@ -5,6 +5,7 @@
 #include <random>
 #include <vector>
 
+#include "bt_keyboard.h"
 #include "sound_fx.h"
 #include "srs_store.h"
 #include "vocab_data.h"
@@ -35,15 +36,15 @@ constexpr uint16_t COL_WRONG      = 0xF9A6; // 赤
 constexpr uint16_t COL_ACCENT     = 0xFD20; // オレンジ
 constexpr uint16_t COL_MUTED      = 0x8410; // グレー
 
-constexpr int LEVEL_OPTION_COUNT = static_cast<int>(CefrLevel::COUNT) + 1; // 0..5: A1-1..B1-2, 6: ALL
+constexpr int LEVEL_OPTION_COUNT = static_cast<int>(CefrLevel::COUNT) + 1; // 0..11: A1-1..C2-2, 12: ALL
 constexpr int LEVEL_ALL_INDEX    = static_cast<int>(CefrLevel::COUNT);
 
 constexpr size_t QUESTION_COUNTS[] = {5, 10, 20, 25, 30, 50};
 constexpr int QUESTION_COUNT_OPTIONS = sizeof(QUESTION_COUNTS) / sizeof(QUESTION_COUNTS[0]);
 
-constexpr int MENU_TOTAL_ROWS    = 7; // 0: レベル, 1..5: モード5項目, 6: 9.ライセンス
-constexpr int MENU_ITEM_COUNT    = 6; // リスト内の項目数 (1..5, 9)
-constexpr int MENU_VISIBLE_ITEMS = 3; // モード一覧の同時表示行数
+constexpr int MENU_ITEM_COUNT    = 7; // 1..5, 8.設定, 9.ライセンス
+constexpr int MENU_TOTAL_ROWS    = MENU_ITEM_COUNT + 1; // 0: レベル, 1..7: リスト項目
+constexpr int MENU_VISIBLE_ITEMS = 3;
 
 // 最大 9,600 語までビット配列で管理（1,200 bytes × 2 = 2.4KB、NVS に保存可能）
 constexpr size_t MAX_TRACKED_WORDS = 9600;
@@ -56,18 +57,20 @@ enum class AppState {
     RESULT,
     SEARCH,
     WORD_DETAIL,
+    SETTINGS,
     LICENSE
 };
 
 M5Canvas canvas(&M5Cardputer.Display);
 SoundFX soundFx;
 SrsStore srsStore;
+BtKeyboardManager btKb;
 Preferences progressPrefs;
 
 AppState appState = AppState::MENU;
-int menuCursor = 1;       // 0: レベル, 1: 未習得, 2: ランダム, 3: 苦手復習, 4: 苦手克服, 5: 苦手登録
-int menuScroll = 0;       // 0..2 (モード1..5の表示開始オフセット)
-int selectedLevel = 0;    // 0..5: A1-1..B1-2, 6: ALL
+int menuCursor = 1;       // 0: レベル, 1..5: モード1..5, 6: 8.設定, 7: 9.ライセンス
+int menuScroll = 0;
+int selectedLevel = 0;
 int questionCountIdx = 1; // デフォルト 10 問
 
 // 学習データ・状態
@@ -97,6 +100,13 @@ size_t searchTotalHits = 0;
 int searchCursor = 0;
 int searchScroll = 0;
 size_t detailWordIdx = 0;
+
+// 設定画面（8. BTキーボード）状態
+int settingsCursor = 0; // 0: スキャン, 1: 再接続/切断, 2: ペアリング情報リセット
+bool inBtDeviceList = false;
+std::vector<BtDeviceInfo> scannedDevices;
+int btListCursor = 0;
+int btListScroll = 0;
 
 // ライセンス画面スクロール状態
 int licenseScroll = 0;
@@ -134,13 +144,14 @@ static const char* const LICENSE_LINES[] = {
     "[使用ライブラリ・フォント]",
     "M5Cardputer / M5Unified / M5GFX",
     "  MIT License (c) M5Stack",
+    "NimBLE-Arduino (Apache-2.0)",
     "efont Japanese Bitmap Font",
     "  Modified BSD License",
 };
 constexpr int LICENSE_LINE_COUNT = sizeof(LICENSE_LINES) / sizeof(LICENSE_LINES[0]);
 constexpr int LICENSE_VISIBLE_LINES = 6;
 
-// トースト表示（音量変更・苦手登録など）
+// トースト表示
 String toastText = "";
 unsigned long toastUntilMs = 0;
 
@@ -248,7 +259,7 @@ std::vector<size_t> collectIndices(bool unmasteredOnly, bool weakOnly) {
     return result;
 }
 
-void showToast(const String& msg, unsigned long durationMs = 1200) {
+void showToast(const String& msg, unsigned long durationMs = 1300) {
     toastText = msg;
     toastUntilMs = millis() + durationMs;
 }
@@ -268,7 +279,6 @@ String buildFilledExample(const VocabItem& item) {
     return ex;
 }
 
-// 大文字小文字を区別しない前方一致・部分一致チェック
 bool startsWithIgnoreCase(const char* word, const String& qLower) {
     size_t qLen = qLower.length();
     for (size_t i = 0; i < qLen; ++i) {
@@ -291,7 +301,6 @@ void updateSearchResults() {
     searchScroll = 0;
 
     if (searchQuery.length() == 0) {
-        // 未入力時は登録済みの苦手克服単語を一覧表示
         auto registered = srsStore.buildReviewList(0);
         searchTotalHits = registered.size();
         for (size_t idx : registered) {
@@ -315,7 +324,6 @@ void updateSearchResults() {
         }
     }
 
-    // 前方一致は短い単語（より基本的なスペル）からアルファベット順
     std::sort(prefixHits.begin(), prefixHits.end(), [](size_t a, size_t b) {
         size_t la = strlen(VOCAB_LIST[a].word);
         size_t lb = strlen(VOCAB_LIST[b].word);
@@ -396,13 +404,20 @@ void drawHeader(const String& leftText) {
         canvas.drawString(batStr, rightX, 5);
         rightX -= 16;
         drawBatteryIcon(rightX, 5, bat);
-        rightX -= 7;
+        rightX -= 6;
     }
 
     int vw = canvas.textWidth(volStr);
     rightX -= vw;
     canvas.setTextColor(volCol);
     canvas.drawString(volStr, rightX, 5);
+
+    if (btKb.isConnected()) {
+        rightX -= 18;
+        canvas.fillRoundRect(rightX, 3, 15, 11, 2, COL_INPUT_BD);
+        canvas.setTextColor(COL_INPUT_TXT);
+        canvas.drawString("BT", rightX + 2, 5);
+    }
 }
 
 void drawFooter(const String& guide) {
@@ -425,6 +440,18 @@ void drawToastIfActive() {
         canvas.setTextColor(COL_ACCENT);
         canvas.drawCenterString(toastText, SCREEN_W / 2, ty + 3);
     }
+}
+
+void drawBusyOverlay(const String& msg) {
+    int w = 180, h = 34;
+    int x = (SCREEN_W - w) / 2;
+    int y = (SCREEN_H - h) / 2;
+    canvas.fillRoundRect(x, y, w, h, 6, TFT_BLACK);
+    canvas.drawRoundRect(x, y, w, h, 6, COL_ACCENT);
+    canvas.setFont(&fonts::efontJA_12);
+    canvas.setTextColor(COL_MEANING);
+    canvas.drawCenterString(msg, SCREEN_W / 2, y + 11);
+    canvas.pushSprite(0, 0);
 }
 
 void drawSplashFrame(int f, int totalFrames, bool showPrompt, bool promptBright) {
@@ -491,10 +518,12 @@ void showSplashScreen() {
     }
 
     constexpr int TOTAL_FRAMES = 28;
+    UnifiedInput btEv;
     for (int f = 0; f <= TOTAL_FRAMES; ++f) {
         M5Cardputer.update();
         if (M5Cardputer.BtnA.wasPressed() ||
-            (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed())) {
+            (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) ||
+            btKb.popInput(btEv)) {
             soundFx.playKeyClick();
             return;
         }
@@ -509,7 +538,8 @@ void showSplashScreen() {
     while (true) {
         M5Cardputer.update();
         if (M5Cardputer.BtnA.wasPressed() ||
-            (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed())) {
+            (M5Cardputer.Keyboard.isChange() && M5Cardputer.Keyboard.isPressed()) ||
+            btKb.popInput(btEv)) {
             soundFx.playKeyClick();
             return;
         }
@@ -524,7 +554,7 @@ void showSplashScreen() {
 
 void ensureMenuScrollVisible() {
     if (menuCursor == 0) return;
-    int itemIdx = menuCursor - 1; // 0..5
+    int itemIdx = menuCursor - 1;
     if (itemIdx < menuScroll) {
         menuScroll = itemIdx;
     } else if (itemIdx >= menuScroll + MENU_VISIBLE_ITEMS) {
@@ -583,7 +613,7 @@ void renderMenu() {
         canvas.fillRoundRect(barX, barY, fillW, barH, 3, COL_CORRECT);
     }
 
-    // 行 1〜5: 5つのモード（3行表示 + スクロールバー）
+    // 行 1〜7: リスト項目（3行表示 + スクロールバー）
     ensureMenuScrollVisible();
     size_t unmastered = stats.total - stats.mastered;
     size_t qCnt = QUESTION_COUNTS[questionCountIdx];
@@ -591,8 +621,8 @@ void renderMenu() {
     size_t srsDue   = srsStore.countDue();
 
     for (int vis = 0; vis < MENU_VISIBLE_ITEMS; ++vis) {
-        int itemIdx = menuScroll + vis; // 0..4
-        int rowIdx  = itemIdx + 1;      // 1..5
+        int itemIdx = menuScroll + vis; // 0..6
+        int rowIdx  = itemIdx + 1;      // 1..7
         int y = 62 + vis * 19;
         bool selected = (menuCursor == rowIdx);
         bool disabled = (itemIdx == 2 && stats.weak == 0) || (itemIdx == 3 && srsTotal == 0);
@@ -609,6 +639,8 @@ void renderMenu() {
             label = "4. 苦手克服 (要 " + String(srsDue) + " / " + String(srsTotal) + ")";
         } else if (itemIdx == 4) {
             label = "5. 単語検索・苦手登録";
+        } else if (itemIdx == 5) {
+            label = btKb.isConnected() ? "8. 設定 (BT: 接続済)" : "8. 設定 (BTキーボード)";
         } else {
             label = "9. ライセンス・出典";
         }
@@ -639,6 +671,8 @@ void renderMenu() {
         footer = "←→:問題数 ↑↓:移動 Ent:開始";
     } else if (menuCursor == 5) {
         footer = "↑↓:移動 Ent:検索画面へ";
+    } else if (menuCursor == 6) {
+        footer = "↑↓:移動 Ent:BT設定へ";
     } else {
         footer = "↑↓:移動 Ent:ライセンス表示";
     }
@@ -647,11 +681,100 @@ void renderMenu() {
     canvas.pushSprite(0, 0);
 }
 
+void renderSettings() {
+    canvas.fillScreen(COL_BG);
+    drawHeader("設定 - BTキーボード");
+
+    if (!inBtDeviceList) {
+        // ステータス表示帯
+        canvas.fillRoundRect(6, 21, SCREEN_W - 12, 22, 4, COL_LEVEL_BG);
+        canvas.drawRoundRect(6, 21, SCREEN_W - 12, 22, 4, btKb.isConnected() ? COL_CORRECT : COL_GOLD_DIM);
+        canvas.setFont(&fonts::efontJA_12);
+        if (btKb.isConnected()) {
+            canvas.setTextColor(COL_CORRECT);
+            canvas.drawString("接続中: " + btKb.getConnectedName(), 12, 26);
+        } else if (btKb.hasSavedDevice()) {
+            canvas.setTextColor(COL_MEANING);
+            canvas.drawString("未接続 (保存: " + btKb.getSavedName() + ")", 12, 26);
+        } else {
+            canvas.setTextColor(COL_EX_JA);
+            canvas.drawString("状態: 未接続 (ペアリング待機)", 12, 26);
+        }
+
+        String items[3] = {
+            "1. BTキーボードをスキャン",
+            btKb.isConnected()
+                ? "2. 接続を切断する"
+                : (btKb.hasSavedDevice() ? "2. 保存済みへ再接続" : "2. 再接続 (保存なし)"),
+            "3. ペアリング情報をリセット"
+        };
+
+        for (int i = 0; i < 3; ++i) {
+            int y = 50 + i * 21;
+            bool selected = (settingsCursor == i);
+            bool disabled = (i == 1 && !btKb.isConnected() && !btKb.hasSavedDevice());
+            if (selected) {
+                canvas.fillRoundRect(8, y - 2, SCREEN_W - 16, 18, 4, COL_INPUT_BD);
+                canvas.setTextColor(disabled ? COL_EX_JA : TFT_WHITE);
+            } else {
+                canvas.setTextColor(disabled ? COL_MUTED : COL_EX_EN);
+            }
+            canvas.setFont(&fonts::efontJA_12);
+            canvas.drawString(selected ? ("> " + items[i]) : ("  " + items[i]), 12, y);
+        }
+
+        drawFooter("↑↓:選択  Ent:実行  ESC:戻る");
+    } else {
+        // スキャン結果一覧
+        canvas.setFont(&fonts::efontJA_12);
+        canvas.setTextColor(COL_MEANING);
+        canvas.drawString("発見デバイス (" + String(scannedDevices.size()) + " 件)  [KB]=HID", 8, 22);
+
+        constexpr int MAX_VIS = 4;
+        if (scannedDevices.empty()) {
+            canvas.setTextColor(COL_MUTED);
+            canvas.drawCenterString("デバイスが見つかりません", SCREEN_W / 2, 62);
+            canvas.drawCenterString("キーボードをペアリングモードに", SCREEN_W / 2, 80);
+        } else {
+            if (btListCursor < btListScroll) btListScroll = btListCursor;
+            if (btListCursor >= btListScroll + MAX_VIS) btListScroll = btListCursor - MAX_VIS + 1;
+
+            for (int vis = 0; vis < MAX_VIS; ++vis) {
+                int idx = btListScroll + vis;
+                if (idx >= (int)scannedDevices.size()) break;
+                const auto& d = scannedDevices[idx];
+                bool selected = (idx == btListCursor);
+                int y = 40 + vis * 19;
+
+                if (selected) {
+                    canvas.fillRoundRect(6, y - 1, SCREEN_W - 12, 17, 3, COL_INPUT_BD);
+                }
+
+                String tag = d.isHid ? "[KB] " : "     ";
+                String line = tag + d.name;
+                if (line.length() > 26) line = line.substring(0, 26);
+
+                canvas.setFont(&fonts::efontJA_12);
+                canvas.setTextColor(selected ? TFT_WHITE : (d.isHid ? COL_INPUT_TXT : COL_EX_EN));
+                canvas.drawString(line, 10, y + 1);
+
+                canvas.setFont(&fonts::Font0);
+                canvas.setTextColor(selected ? COL_MEANING : COL_MUTED);
+                canvas.drawRightString(String(d.rssi) + "dB", SCREEN_W - 10, y + 4);
+            }
+        }
+
+        drawFooter("↑↓:選択  Ent:接続  ESC:設定へ");
+    }
+
+    drawToastIfActive();
+    canvas.pushSprite(0, 0);
+}
+
 void renderSearch() {
     canvas.fillScreen(COL_BG);
     drawHeader("単語検索 (" + String(srsStore.size()) + " / " + String(SrsStore::MAX_ENTRIES) + ")");
 
-    // 検索入力ボックス
     canvas.fillRoundRect(6, 21, SCREEN_W - 12, 20, 4, COL_INPUT_BG);
     canvas.drawRoundRect(6, 21, SCREEN_W - 12, 20, 4, COL_INPUT_BD);
 
@@ -668,13 +791,11 @@ void renderSearch() {
         canvas.drawString("英単語を入力 (空:登録一覧)", 23, 25);
     }
 
-    // ヒット件数
     canvas.setFont(&fonts::efontJA_12);
     canvas.setTextColor(COL_EX_JA);
     String hitStr = String(searchTotalHits) + " 件";
     canvas.drawRightString(hitStr, SCREEN_W - 11, 25);
 
-    // 候補リスト（最大4行表示）
     constexpr int MAX_VIS = 4;
     if (searchMatches.empty()) {
         canvas.setFont(&fonts::efontJA_12);
@@ -701,17 +822,14 @@ void renderSearch() {
                 canvas.fillRoundRect(6, y - 1, SCREEN_W - 12, 17, 3, COL_INPUT_BD);
             }
 
-            // ★ マーク
             canvas.setFont(&fonts::efontJA_12);
             canvas.setTextColor(starred ? COL_MEANING : COL_MUTED);
             canvas.drawString(starred ? "★" : "・", 9, y + 1);
 
-            // 英単語
             canvas.setFont(&fonts::Font2);
             canvas.setTextColor(selected ? TFT_WHITE : COL_EX_EN);
             canvas.drawString(item.word, 24, y);
 
-            // 日本語の意味（右側に収める）
             int wordW = canvas.textWidth(item.word);
             int meanX = std::max(106, 24 + wordW + 8);
             if (meanX < SCREEN_W - 24) {
@@ -722,7 +840,7 @@ void renderSearch() {
         }
     }
 
-    drawFooter(";/ . 選択  Ent:詳細  ESC:戻る");
+    drawFooter("↑↓:選択  Ent:詳細  ESC:戻る");
     drawToastIfActive();
     canvas.pushSprite(0, 0);
 }
@@ -735,7 +853,6 @@ void renderWordDetail() {
     canvas.fillScreen(COL_BG);
     drawHeader("単語詳細");
 
-    // 1. 英単語 + 苦手登録バッジ
     bool longWord = (strlen(item.word) > 12);
     canvas.setFont(longWord ? &fonts::Font2 : &fonts::Font4);
     canvas.setTextColor(TFT_WHITE);
@@ -748,7 +865,6 @@ void renderWordDetail() {
         canvas.drawRightString(srsTag, SCREEN_W - 8, 24);
     }
 
-    // 2. CEFR / IELTS / 英検 レベル帯（文部科学省 CEFR 対照表準拠）
     canvas.fillRoundRect(6, 44, SCREEN_W - 12, 16, 3, COL_LEVEL_BG);
     canvas.drawRoundRect(6, 44, SCREEN_W - 12, 16, 3, COL_GOLD_DIM);
     String lvlLine = String(meta.code);
@@ -760,15 +876,12 @@ void renderWordDetail() {
     canvas.setTextColor(COL_GOLD);
     canvas.drawCenterString(lvlLine, SCREEN_W / 2, 46);
 
-    // 3. 日本語の意味
     canvas.setFont(&fonts::efontJA_14);
     canvas.setTextColor(COL_MEANING);
     canvas.drawString(item.meaning, 8, 63);
 
-    // 4. 完成例文（英語）
     drawWrappedEnglish(buildFilledExample(item), 8, 80, SCREEN_W - 16, 13, COL_EX_EN);
 
-    // 5. 例文の日本語訳
     canvas.setFont(&fonts::efontJA_12);
     canvas.setTextColor(COL_EX_JA);
     canvas.drawString(item.exampleJa, 8, 106);
@@ -794,7 +907,6 @@ void renderQuiz() {
     }
     drawHeader(prog);
 
-    // 1. 日本語の意味（キーワード） + 苦手登録済みなら右上に ★
     canvas.setFont(&fonts::efontJA_16);
     canvas.setTextColor(COL_MEANING);
     canvas.drawString(item.meaning, 8, 21);
@@ -805,15 +917,12 @@ void renderQuiz() {
         canvas.drawRightString("★", SCREEN_W - 8, 22);
     }
 
-    // 2. 例文（英語・穴埋め）
     drawWrappedEnglish(String(item.exampleEn), 8, 41, SCREEN_W - 16, 15, COL_EX_EN);
 
-    // 3. 例文（日本語訳）
     canvas.setFont(&fonts::efontJA_12);
     canvas.setTextColor(COL_EX_JA);
     canvas.drawString(item.exampleJa, 8, 72);
 
-    // 4. 入力エリア（アンダースコア文字数ガイド付き）
     int boxX = 8, boxY = 89, boxW = SCREEN_W - 16, boxH = 26;
     canvas.fillRoundRect(boxX, boxY, boxW, boxH, 4, COL_INPUT_BG);
     canvas.drawRoundRect(boxX, boxY, boxW, boxH, 4, COL_INPUT_BD);
@@ -990,7 +1099,6 @@ void renderLicense() {
         canvas.drawString(txt, 8, y);
     }
 
-    // 右端スクロールバー
     int sbX = SCREEN_W - 7;
     int sbY = 22;
     int sbH = 94;
@@ -1012,12 +1120,14 @@ void renderCurrentState() {
         case AppState::RESULT:      renderResult(); break;
         case AppState::SEARCH:      renderSearch(); break;
         case AppState::WORD_DETAIL: renderWordDetail(); break;
+        case AppState::SETTINGS:    renderSettings(); break;
         case AppState::LICENSE:     renderLicense(); break;
     }
 }
 
 void returnToMenu() {
     if (appState != AppState::MENU) {
+        inBtDeviceList = false;
         appState = AppState::MENU;
         soundFx.playBack();
         renderCurrentState();
@@ -1083,22 +1193,26 @@ void startMenuMode(int mode) {
         }
         startQuizWithList(list, true, qCnt, false);
     } else if (mode == 3) {
-        // 4. 苦手克服（忘却曲線 SRS）
         auto list = srsStore.buildReviewList(qCnt);
         if (list.empty()) {
-            showToast("まず 5.苦手登録 か Fn+s で登録");
+            showToast("まず 5.単語検索 か Fn+s で登録");
             soundFx.playBackspace();
             renderCurrentState();
             return;
         }
         startQuizWithList(list, false, qCnt, true);
     } else if (mode == 4) {
-        // 5. 単語検索・苦手登録（インクリメンタルサーチ）
         searchQuery = "";
         updateSearchResults();
         appState = AppState::SEARCH;
         renderCurrentState();
     } else if (mode == 5) {
+        // 8. 設定（BTキーボード）
+        settingsCursor = 0;
+        inBtDeviceList = false;
+        appState = AppState::SETTINGS;
+        renderCurrentState();
+    } else if (mode == 6) {
         // 9. ライセンス・出典
         licenseScroll = 0;
         appState = AppState::LICENSE;
@@ -1138,7 +1252,6 @@ void nextQuestionOrResult() {
         currentUsedHint = false;
         appState = AppState::QUIZ;
     } else {
-        // 1セット完了ごとに忘却曲線の論理クロックを進める
         srsStore.advanceTick(1);
         appState = AppState::RESULT;
         soundFx.playComplete();
@@ -1169,143 +1282,224 @@ void applyHint() {
     }
 }
 
-// 共通ショートカット（ESC単押し、Fn+音量/ミュート、Fn+s 苦手登録）
-bool handleGlobalShortcuts(const Keyboard_Class::KeysState& st) {
+// 本体キーボード状態を共通入力イベントへ変換
+std::vector<UnifiedInput> translateCardputerKeys(const Keyboard_Class::KeysState& st) {
+    std::vector<UnifiedInput> events;
+
+    if (st.fn) {
+        if (st.del) {
+            UnifiedInput ev; ev.pass = true; events.push_back(ev);
+            return events;
+        }
+        for (char c : st.word) {
+            UnifiedInput ev;
+            if (c == '`' || c == '~')      ev.esc = true;
+            else if (c == '=' || c == '+') ev.volUp = true;
+            else if (c == '-' || c == '_') ev.volDown = true;
+            else if (c == 'm' || c == 'M') ev.mute = true;
+            else if (c == 's' || c == 'S') ev.star = true;
+            else if (c == ';')             ev.up = true;
+            else if (c == '.')             ev.down = true;
+            else if (c == ',')             ev.left = true;
+            else if (c == '/')             ev.right = true;
+            if (ev.any()) events.push_back(ev);
+        }
+        return events;
+    }
+
+    if (st.enter) { UnifiedInput ev; ev.enter = true; events.push_back(ev); }
+    if (st.del)   { UnifiedInput ev; ev.del = true;   events.push_back(ev); }
+    if (st.tab)   { UnifiedInput ev; ev.tab = true;   events.push_back(ev); }
+    if (st.space) { UnifiedInput ev; ev.ch = ' ';     events.push_back(ev); }
+
     for (char c : st.word) {
+        UnifiedInput ev;
         if (c == '`' || c == '~') {
-            if (appState == AppState::WORD_DETAIL) {
-                appState = AppState::SEARCH;
-                if (searchQuery.length() == 0) {
-                    int prevCursor = searchCursor;
-                    updateSearchResults();
-                    if (!searchMatches.empty()) {
-                        searchCursor = std::min(prevCursor, (int)searchMatches.size() - 1);
-                    }
-                }
-                soundFx.playBack();
-                renderCurrentState();
-                return true;
-            }
-            if (appState != AppState::MENU) {
-                returnToMenu();
-                return true;
-            }
+            ev.esc = true;
+        } else if (appState != AppState::QUIZ && c == ';') {
+            ev.up = true;
+        } else if (appState != AppState::QUIZ && c == '.') {
+            ev.down = true;
+        } else if (appState == AppState::MENU && c == ',') {
+            ev.left = true;
+        } else if (appState == AppState::MENU && c == '/') {
+            ev.right = true;
+        } else {
+            ev.ch = c;
         }
+        if (ev.any()) events.push_back(ev);
     }
-
-    if (!st.fn) return false;
-
-    for (char c : st.word) {
-        if (c == '=' || c == '+') {
-            soundFx.volumeUp();
-            showToast("音量: " + String(soundFx.getPercent()) + " %");
-            renderCurrentState();
-            return true;
-        }
-        if (c == '-' || c == '_') {
-            soundFx.volumeDown();
-            showToast(soundFx.isMuted() ? "ミュート" : ("音量: " + String(soundFx.getPercent()) + " %"));
-            renderCurrentState();
-            return true;
-        }
-        if (c == 'm' || c == 'M') {
-            soundFx.toggleMute();
-            showToast(soundFx.isMuted() ? "ミュート ON" : ("音量: " + String(soundFx.getPercent()) + " %"));
-            renderCurrentState();
-            return true;
-        }
-        if (c == 's' || c == 'S') {
-            if ((appState == AppState::QUIZ || appState == AppState::FEEDBACK) &&
-                quizPos < quizOrder.size()) {
-                toggleStarForWord(quizOrder[quizPos]);
-                return true;
-            }
-            if (appState == AppState::WORD_DETAIL) {
-                toggleStarForWord(detailWordIdx);
-                return true;
-            }
-            if (appState == AppState::SEARCH &&
-                !searchMatches.empty() && searchCursor < (int)searchMatches.size()) {
-                toggleStarForWord(searchMatches[searchCursor]);
-                if (searchQuery.length() == 0) {
-                    int prevCursor = searchCursor;
-                    updateSearchResults();
-                    if (!searchMatches.empty()) {
-                        searchCursor = std::min(prevCursor, (int)searchMatches.size() - 1);
-                    }
-                    renderCurrentState();
-                }
-                return true;
-            }
-        }
-    }
-    return false;
+    return events;
 }
 
-void handleKeyEvent() {
-    auto st = M5Cardputer.Keyboard.keysState();
-
-    if (handleGlobalShortcuts(st)) return;
-
-    if (appState == AppState::MENU) {
-        for (char c : st.word) {
-            if (c == ';' || (!st.fn && (c == 'w' || c == 'k'))) {
-                menuCursor = (menuCursor + MENU_TOTAL_ROWS - 1) % MENU_TOTAL_ROWS;
-                soundFx.playKeyClick();
-                renderCurrentState();
-                return;
+void executeSettingsAction(int idx) {
+    if (idx == 0) {
+        // BLE スキャン
+        drawBusyOverlay("BTスキャン中 (4秒)...");
+        scannedDevices = btKb.scanDevices(4);
+        btListCursor = 0;
+        btListScroll = 0;
+        inBtDeviceList = true;
+        soundFx.playHint();
+        renderCurrentState();
+    } else if (idx == 1) {
+        if (btKb.isConnected()) {
+            btKb.disconnect(false);
+            showToast("BTキーボードを切断しました");
+            soundFx.playBack();
+            renderCurrentState();
+        } else if (btKb.hasSavedDevice()) {
+            drawBusyOverlay("再接続中...");
+            bool ok = btKb.reconnectSaved();
+            if (ok) {
+                showToast("接続: " + btKb.getConnectedName());
+                soundFx.playCorrect();
+            } else {
+                showToast("再接続できませんでした");
+                soundFx.playWrong();
             }
-            if (c == '.' || (!st.fn && (c == 's' || c == 'j'))) {
-                menuCursor = (menuCursor + 1) % MENU_TOTAL_ROWS;
-                soundFx.playKeyClick();
-                renderCurrentState();
-                return;
-            }
-            if (c == ',' || (!st.fn && (c == 'a' || c == 'h'))) {
-                if (menuCursor == 0) {
-                    selectedLevel = (selectedLevel + LEVEL_OPTION_COUNT - 1) % LEVEL_OPTION_COUNT;
-                    saveSelectedLevel();
-                    soundFx.playKeyClick();
-                    renderCurrentState();
-                } else if (menuCursor >= 1 && menuCursor <= 4) {
-                    questionCountIdx = (questionCountIdx + QUESTION_COUNT_OPTIONS - 1) % QUESTION_COUNT_OPTIONS;
-                    saveQuestionCount();
-                    soundFx.playKeyClick();
-                    renderCurrentState();
-                }
-                return;
-            }
-            if (c == '/' || (!st.fn && (c == 'd' || c == 'l'))) {
-                if (menuCursor == 0) {
-                    selectedLevel = (selectedLevel + 1) % LEVEL_OPTION_COUNT;
-                    saveSelectedLevel();
-                    soundFx.playKeyClick();
-                    renderCurrentState();
-                } else if (menuCursor >= 1 && menuCursor <= 4) {
-                    questionCountIdx = (questionCountIdx + 1) % QUESTION_COUNT_OPTIONS;
-                    saveQuestionCount();
-                    soundFx.playKeyClick();
-                    renderCurrentState();
-                }
-                return;
-            }
-            if (!st.fn) {
-                if (c >= '1' && c <= '5') {
-                    int m = c - '1';
-                    menuCursor = m + 1;
-                    soundFx.playKeyClick();
-                    startMenuMode(m);
-                    return;
-                }
-                if (c == '9') {
-                    menuCursor = 6;
-                    soundFx.playKeyClick();
-                    startMenuMode(5);
-                    return;
-                }
-            }
+            renderCurrentState();
         }
-        if (st.enter) {
+    } else if (idx == 2) {
+        btKb.resetAllBonds();
+        showToast("ペアリング情報をリセットしました");
+        soundFx.playBack();
+        renderCurrentState();
+    }
+}
+
+void handleUnifiedInput(const UnifiedInput& ev) {
+    // 1. 全画面共通の音量・ミュート・苦手登録・ESC
+    if (ev.volUp) {
+        soundFx.volumeUp();
+        showToast("音量: " + String(soundFx.getPercent()) + " %");
+        renderCurrentState();
+        return;
+    }
+    if (ev.volDown) {
+        soundFx.volumeDown();
+        showToast(soundFx.isMuted() ? "ミュート" : ("音量: " + String(soundFx.getPercent()) + " %"));
+        renderCurrentState();
+        return;
+    }
+    if (ev.mute) {
+        soundFx.toggleMute();
+        showToast(soundFx.isMuted() ? "ミュート ON" : ("音量: " + String(soundFx.getPercent()) + " %"));
+        renderCurrentState();
+        return;
+    }
+    if (ev.star) {
+        if ((appState == AppState::QUIZ || appState == AppState::FEEDBACK) &&
+            quizPos < quizOrder.size()) {
+            toggleStarForWord(quizOrder[quizPos]);
+            return;
+        }
+        if (appState == AppState::WORD_DETAIL) {
+            toggleStarForWord(detailWordIdx);
+            return;
+        }
+        if (appState == AppState::SEARCH &&
+            !searchMatches.empty() && searchCursor < (int)searchMatches.size()) {
+            toggleStarForWord(searchMatches[searchCursor]);
+            if (searchQuery.length() == 0) {
+                int prevCursor = searchCursor;
+                updateSearchResults();
+                if (!searchMatches.empty()) {
+                    searchCursor = std::min(prevCursor, (int)searchMatches.size() - 1);
+                }
+                renderCurrentState();
+            }
+            return;
+        }
+    }
+    if (ev.esc) {
+        if (appState == AppState::WORD_DETAIL) {
+            appState = AppState::SEARCH;
+            if (searchQuery.length() == 0) {
+                int prevCursor = searchCursor;
+                updateSearchResults();
+                if (!searchMatches.empty()) {
+                    searchCursor = std::min(prevCursor, (int)searchMatches.size() - 1);
+                }
+            }
+            soundFx.playBack();
+            renderCurrentState();
+            return;
+        }
+        if (appState == AppState::SETTINGS && inBtDeviceList) {
+            inBtDeviceList = false;
+            soundFx.playBack();
+            renderCurrentState();
+            return;
+        }
+        if (appState != AppState::MENU) {
+            returnToMenu();
+        }
+        return;
+    }
+
+    // 2. 各画面の入力処理
+    if (appState == AppState::MENU) {
+        if (ev.up || ev.ch == 'w' || ev.ch == 'k') {
+            menuCursor = (menuCursor + MENU_TOTAL_ROWS - 1) % MENU_TOTAL_ROWS;
+            soundFx.playKeyClick();
+            renderCurrentState();
+            return;
+        }
+        if (ev.down || ev.ch == 's' || ev.ch == 'j') {
+            menuCursor = (menuCursor + 1) % MENU_TOTAL_ROWS;
+            soundFx.playKeyClick();
+            renderCurrentState();
+            return;
+        }
+        if (ev.left || ev.ch == 'a' || ev.ch == 'h') {
+            if (menuCursor == 0) {
+                selectedLevel = (selectedLevel + LEVEL_OPTION_COUNT - 1) % LEVEL_OPTION_COUNT;
+                saveSelectedLevel();
+                soundFx.playKeyClick();
+                renderCurrentState();
+            } else if (menuCursor >= 1 && menuCursor <= 4) {
+                questionCountIdx = (questionCountIdx + QUESTION_COUNT_OPTIONS - 1) % QUESTION_COUNT_OPTIONS;
+                saveQuestionCount();
+                soundFx.playKeyClick();
+                renderCurrentState();
+            }
+            return;
+        }
+        if (ev.right || ev.ch == 'd' || ev.ch == 'l') {
+            if (menuCursor == 0) {
+                selectedLevel = (selectedLevel + 1) % LEVEL_OPTION_COUNT;
+                saveSelectedLevel();
+                soundFx.playKeyClick();
+                renderCurrentState();
+            } else if (menuCursor >= 1 && menuCursor <= 4) {
+                questionCountIdx = (questionCountIdx + 1) % QUESTION_COUNT_OPTIONS;
+                saveQuestionCount();
+                soundFx.playKeyClick();
+                renderCurrentState();
+            }
+            return;
+        }
+        if (ev.ch >= '1' && ev.ch <= '5') {
+            int m = ev.ch - '1';
+            menuCursor = m + 1;
+            soundFx.playKeyClick();
+            startMenuMode(m);
+            return;
+        }
+        if (ev.ch == '8') {
+            menuCursor = 6;
+            soundFx.playKeyClick();
+            startMenuMode(5);
+            return;
+        }
+        if (ev.ch == '9') {
+            menuCursor = 7;
+            soundFx.playKeyClick();
+            startMenuMode(6);
+            return;
+        }
+        if (ev.enter) {
             soundFx.playKeyClick();
             if (menuCursor == 0) {
                 menuCursor = 1;
@@ -1317,35 +1511,93 @@ void handleKeyEvent() {
         return;
     }
 
+    if (appState == AppState::SETTINGS) {
+        if (!inBtDeviceList) {
+            if (ev.up || ev.ch == 'w' || ev.ch == 'k') {
+                settingsCursor = (settingsCursor + 2) % 3;
+                soundFx.playKeyClick();
+                renderCurrentState();
+                return;
+            }
+            if (ev.down || ev.ch == 's' || ev.ch == 'j') {
+                settingsCursor = (settingsCursor + 1) % 3;
+                soundFx.playKeyClick();
+                renderCurrentState();
+                return;
+            }
+            if (ev.ch >= '1' && ev.ch <= '3') {
+                settingsCursor = ev.ch - '1';
+                soundFx.playKeyClick();
+                executeSettingsAction(settingsCursor);
+                return;
+            }
+            if (ev.enter) {
+                soundFx.playKeyClick();
+                executeSettingsAction(settingsCursor);
+                return;
+            }
+            if (ev.del) {
+                returnToMenu();
+            }
+        } else {
+            if (ev.up || ev.ch == 'w' || ev.ch == 'k') {
+                if (!scannedDevices.empty()) {
+                    btListCursor = (btListCursor + (int)scannedDevices.size() - 1) % (int)scannedDevices.size();
+                    soundFx.playKeyClick();
+                    renderCurrentState();
+                }
+                return;
+            }
+            if (ev.down || ev.ch == 's' || ev.ch == 'j') {
+                if (!scannedDevices.empty()) {
+                    btListCursor = (btListCursor + 1) % (int)scannedDevices.size();
+                    soundFx.playKeyClick();
+                    renderCurrentState();
+                }
+                return;
+            }
+            if (ev.del) {
+                inBtDeviceList = false;
+                soundFx.playBack();
+                renderCurrentState();
+                return;
+            }
+            if (ev.enter && !scannedDevices.empty() && btListCursor < (int)scannedDevices.size()) {
+                const auto dev = scannedDevices[btListCursor];
+                drawBusyOverlay("接続中: " + dev.name.substring(0, 14));
+                bool ok = btKb.connectTo(dev.addr, dev.addrType, dev.name);
+                if (ok) {
+                    inBtDeviceList = false;
+                    showToast("接続しました: " + dev.name);
+                    soundFx.playCorrect();
+                } else {
+                    showToast("接続失敗 (ペアリング確認)");
+                    soundFx.playWrong();
+                }
+                renderCurrentState();
+            }
+        }
+        return;
+    }
+
     if (appState == AppState::SEARCH) {
-        // 候補選択の上下移動（; / . は Fn なしでもOK、Tab でも次へ）
-        if (st.tab && !searchMatches.empty()) {
-            searchCursor = (searchCursor + 1) % (int)searchMatches.size();
-            soundFx.playKeyClick();
-            renderCurrentState();
+        if (ev.tab || ev.down) {
+            if (!searchMatches.empty()) {
+                searchCursor = (searchCursor + 1) % (int)searchMatches.size();
+                soundFx.playKeyClick();
+                renderCurrentState();
+            }
             return;
         }
-        for (char c : st.word) {
-            if (c == ';') {
-                if (!searchMatches.empty()) {
-                    searchCursor = (searchCursor + (int)searchMatches.size() - 1) % (int)searchMatches.size();
-                    soundFx.playKeyClick();
-                    renderCurrentState();
-                }
-                return;
+        if (ev.up) {
+            if (!searchMatches.empty()) {
+                searchCursor = (searchCursor + (int)searchMatches.size() - 1) % (int)searchMatches.size();
+                soundFx.playKeyClick();
+                renderCurrentState();
             }
-            if (c == '.') {
-                if (!searchMatches.empty()) {
-                    searchCursor = (searchCursor + 1) % (int)searchMatches.size();
-                    soundFx.playKeyClick();
-                    renderCurrentState();
-                }
-                return;
-            }
+            return;
         }
-        if (st.fn) return;
-
-        if (st.del) {
+        if (ev.del) {
             if (searchQuery.length() > 0) {
                 searchQuery.remove(searchQuery.length() - 1);
                 updateSearchResults();
@@ -1354,7 +1606,7 @@ void handleKeyEvent() {
             }
             return;
         }
-        if (st.enter) {
+        if (ev.enter) {
             if (!searchMatches.empty() && searchCursor < (int)searchMatches.size()) {
                 detailWordIdx = searchMatches[searchCursor];
                 appState = AppState::WORD_DETAIL;
@@ -1363,26 +1615,20 @@ void handleKeyEvent() {
             }
             return;
         }
-
-        bool changed = false;
-        for (char c : st.word) {
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '\'') {
-                if (searchQuery.length() < 18) {
-                    searchQuery += c;
-                    changed = true;
-                }
+        if ((ev.ch >= 'a' && ev.ch <= 'z') || (ev.ch >= 'A' && ev.ch <= 'Z') ||
+            ev.ch == '-' || ev.ch == '\'') {
+            if (searchQuery.length() < 18) {
+                searchQuery += ev.ch;
+                updateSearchResults();
+                soundFx.playKeyClick();
+                renderCurrentState();
             }
-        }
-        if (changed) {
-            updateSearchResults();
-            soundFx.playKeyClick();
-            renderCurrentState();
         }
         return;
     }
 
     if (appState == AppState::WORD_DETAIL) {
-        if (st.enter || st.del || st.space) {
+        if (ev.enter || ev.del || ev.ch == ' ') {
             appState = AppState::SEARCH;
             if (searchQuery.length() == 0) {
                 int prevCursor = searchCursor;
@@ -1399,42 +1645,38 @@ void handleKeyEvent() {
 
     if (appState == AppState::LICENSE) {
         int maxScroll = std::max(0, LICENSE_LINE_COUNT - LICENSE_VISIBLE_LINES);
-        for (char c : st.word) {
-            if (c == ';' || (!st.fn && (c == 'w' || c == 'k'))) {
-                if (licenseScroll > 0) {
-                    licenseScroll--;
-                    soundFx.playKeyClick();
-                    renderCurrentState();
-                }
-                return;
+        if (ev.up || ev.ch == 'w' || ev.ch == 'k') {
+            if (licenseScroll > 0) {
+                licenseScroll--;
+                soundFx.playKeyClick();
+                renderCurrentState();
             }
-            if (c == '.' || (!st.fn && (c == 's' || c == 'j'))) {
-                if (licenseScroll < maxScroll) {
-                    licenseScroll++;
-                    soundFx.playKeyClick();
-                    renderCurrentState();
-                }
-                return;
-            }
+            return;
         }
-        if (st.enter || st.del || st.space) {
+        if (ev.down || ev.ch == 's' || ev.ch == 'j') {
+            if (licenseScroll < maxScroll) {
+                licenseScroll++;
+                soundFx.playKeyClick();
+                renderCurrentState();
+            }
+            return;
+        }
+        if (ev.enter || ev.del || ev.ch == ' ') {
             returnToMenu();
         }
         return;
     }
 
     if (appState == AppState::QUIZ) {
-        if (st.fn && st.del) {
+        if (ev.pass) {
             submitAnswer(true);
             return;
         }
-        if (st.fn) return;
-
-        if (st.tab) {
+        if (ev.tab) {
             applyHint();
             return;
         }
-        if (st.del) {
+        if (ev.del) {
             if (userInput.length() > 0) {
                 userInput.remove(userInput.length() - 1);
                 soundFx.playBackspace();
@@ -1442,32 +1684,25 @@ void handleKeyEvent() {
             }
             return;
         }
-        if (st.enter) {
+        if (ev.enter) {
             if (userInput.length() > 0) {
                 submitAnswer(false);
             }
             return;
         }
-
-        bool changed = false;
-        for (char c : st.word) {
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                c == '-' || c == '\'' || c == ' ') {
-                if (userInput.length() < 24) {
-                    userInput += c;
-                    changed = true;
-                }
+        if ((ev.ch >= 'a' && ev.ch <= 'z') || (ev.ch >= 'A' && ev.ch <= 'Z') ||
+            ev.ch == '-' || ev.ch == '\'' || ev.ch == ' ') {
+            if (userInput.length() < 24) {
+                userInput += ev.ch;
+                soundFx.playKeyClick();
+                renderCurrentState();
             }
-        }
-        if (changed) {
-            soundFx.playKeyClick();
-            renderCurrentState();
         }
         return;
     }
 
     if (appState == AppState::FEEDBACK) {
-        if (st.enter || st.space) {
+        if (ev.enter || ev.ch == ' ') {
             soundFx.playKeyClick();
             nextQuestionOrResult();
         }
@@ -1475,15 +1710,13 @@ void handleKeyEvent() {
     }
 
     if (appState == AppState::RESULT) {
-        for (char c : st.word) {
-            if ((c == 'r' || c == 'R') && !sessionWrong.empty()) {
-                soundFx.playKeyClick();
-                std::vector<size_t> retryList = sessionWrong;
-                startQuizWithList(retryList, true, 0, isSrsMode);
-                return;
-            }
+        if ((ev.ch == 'r' || ev.ch == 'R') && !sessionWrong.empty()) {
+            soundFx.playKeyClick();
+            std::vector<size_t> retryList = sessionWrong;
+            startQuizWithList(retryList, true, 0, isSrsMode);
+            return;
         }
-        if (st.enter || st.space) {
+        if (ev.enter || ev.ch == ' ') {
             soundFx.playKeyClick();
             appState = AppState::MENU;
             renderCurrentState();
@@ -1507,6 +1740,7 @@ void setup() {
 
     soundFx.begin();
     srsStore.begin();
+    btKb.begin();
     loadProgress();
 
     showSplashScreen();
@@ -1520,12 +1754,32 @@ void loop() {
         returnToMenu();
     }
 
+    // 本体キーボード入力
     if (M5Cardputer.Keyboard.isChange()) {
         if (M5Cardputer.Keyboard.isPressed()) {
-            handleKeyEvent();
+            auto st = M5Cardputer.Keyboard.keysState();
+            auto events = translateCardputerKeys(st);
+            for (const auto& ev : events) {
+                handleUnifiedInput(ev);
+            }
         }
     }
 
+    // Bluetooth キーボード入力
+    UnifiedInput btEv;
+    while (btKb.popInput(btEv)) {
+        handleUnifiedInput(btEv);
+    }
+
+    // BT接続状態の変化をヘッダーへ即反映
+    static bool prevBtConnected = false;
+    bool curBtConnected = btKb.isConnected();
+    if (curBtConnected != prevBtConnected) {
+        prevBtConnected = curBtConnected;
+        renderCurrentState();
+    }
+
+    // トーストの自動消去
     static bool wasToastVisible = false;
     bool toastVisible = (millis() < toastUntilMs && toastText.length() > 0);
     if (wasToastVisible && !toastVisible) {
