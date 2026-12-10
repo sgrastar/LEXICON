@@ -8,11 +8,13 @@ M5Stack Cardputer 単体で動作する、スペル入力型の英語単語帳�
 
 ## スクリーンショット
 
-| メインメニュー（レベル・習得率・問題数） | スペル入力クイズ（例文穴埋め） |
+| 起動画面（スプラッシュ） | メインメニュー（レベル・習得率・問題数） |
 | :---: | :---: |
-| ![Main Menu](docs/images/menu.jpg) | ![Quiz Screen](docs/images/quiz.jpg) |
-| **単語検索（インクリメンタルサーチ）** | **単語詳細（CEFR・英検・IELTS 目安）** |
-| ![Incremental Search](docs/images/search.jpg) | ![Word Detail](docs/images/detail.jpg) |
+| ![Splash Screen](docs/images/splash.jpg) | ![Main Menu](docs/images/menu.jpg) |
+| **スペル入力クイズ（例文穴埋め）** | **単語検索（インクリメンタルサーチ）** |
+| ![Quiz Screen](docs/images/quiz.jpg) | ![Incremental Search](docs/images/search.jpg) |
+| **単語詳細（CEFR・IELTS・英検目安）** | **ライセンス・出典表記** |
+| ![Word Detail](docs/images/detail.jpg) | ![License Screen](docs/images/license.jpg) |
 
 ## 主な機能
 * **CEFR A1〜C2 全 12 段階・8,494 語内蔵**: `A1-1` 〜 `C2-2`（＋ `ALL`）すべてに日本語訳・穴埋め英文・和訳を収録。
