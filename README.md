@@ -1,6 +1,18 @@
 # LEXICON — English Spell Trainer for M5Stack Cardputer
 
+<p align="center">
+  <img src="docs/images/hero.jpg" alt="LEXICON on M5Stack Cardputer" width="680" />
+</p>
+
 M5Stack Cardputer 単体で動作する、スペル入力型の英語単語帳（CEFR A1〜C2 全 8,494 語内蔵・例文穴埋め・忘却曲線 SRS・インクリメンタルサーチ対応）です。
+
+## スクリーンショット
+
+| メインメニュー（レベル・習得率・問題数） | スペル入力クイズ（例文穴埋め） |
+| :---: | :---: |
+| ![Main Menu](docs/images/menu.jpg) | ![Quiz Screen](docs/images/quiz.jpg) |
+| **単語検索（インクリメンタルサーチ）** | **単語詳細（CEFR・英検・IELTS 目安）** |
+| ![Incremental Search](docs/images/search.jpg) | ![Word Detail](docs/images/detail.jpg) |
 
 ## 主な機能
 * **CEFR A1〜C2 全 12 段階・8,494 語内蔵**: `A1-1` 〜 `C2-2`（＋ `ALL`）すべてに日本語訳・穴埋め英文・和訳を収録。
